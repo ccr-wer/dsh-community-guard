@@ -31,12 +31,8 @@ const PREVIEW_TTL_MS = 5 * 60 * 1000
 const SELF_NAMES = new Set(['dsh-community-guard', 'community-guard'])
 const RPC_ENDPOINTS = Object.freeze([
   'status',
-  'config/update',
-  'preview',
-  'market/search',
   'installed/list',
   'installed/toggle',
-  'install',
   'snapshots/list',
   'snapshots/create',
   'snapshots/restore',
@@ -591,18 +587,6 @@ export function apply(ctx, config = {}) {
       case 'status':
         await configReady
         return success({ preferences: prefs, runtimeVersion: await readRuntimeVersion(), profileDir })
-      case 'config/update': {
-        await configReady
-        if (payload?.mode === 'block' || payload?.mode === 'warn') {
-          prefs = { ...prefs, mode: payload.mode }
-          await savePrefs()
-        }
-        return success({ preferences: prefs })
-      }
-      case 'preview':
-        return success(await runPreview(payload, signal))
-      case 'market/search':
-        return success(await searchMarket(payload))
       case 'installed/list':
         return success(await listInstalled())
       case 'installed/toggle': {
@@ -612,8 +596,6 @@ export function apply(ctx, config = {}) {
           return failure('toggle-failed', messageOf(error))
         }
       }
-      case 'install':
-        return installViaGuard(payload)
       case 'snapshots/list':
         return success({ snapshots: await listSnapshots(storageDir) })
       case 'snapshots/create':
@@ -706,6 +688,83 @@ export function apply(ctx, config = {}) {
   if (typeof ctx.inject === 'function') {
     ctx.inject(['connection'], (scoped) => {
       scoped.effect(() => registerTransport(scoped.connection, (endpoint, payload, signal) => handle(endpoint, payload, signal)), 'community-guard: settings RPC')
+    })
+
+    // Model-facing pre-install check & guarded install tools (replaces the UI preview tab).
+    ctx.inject(['tools'], (scoped) => {
+      const toolCtx = scoped.tools || scoped
+      if (!toolCtx || typeof toolCtx.register !== 'function') return
+      const OUTPUT_TEXT = {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: String(value) }],
+      }
+      scoped.effect(() => {
+        const disposers = []
+        disposers.push(toolCtx.register({
+          name: 'community_guard_check',
+          description:
+            'Pre-install safety check for DSH community plugins before installing them. Downloads the npm tarball (or reads a local directory) in memory WITHOUT executing any code, checks 5 host-safety rules (core entry tampering, install scripts, engines.dsh compatibility, entry/cordis.patch.yml validity, non-core overrides). Returns verdict ok/warn/red with file:line evidence and the resolved install spec. Also supports keyword search against configured DSH community plugin indexes.',
+          parameters: {
+            type: 'object',
+            properties: {
+              spec: { type: 'string', description: 'Package name (e.g. dsh-mnemon), pkg@version, or an absolute local directory path to inspect.' },
+              query: { type: 'string', description: 'Keyword to search the configured DSH community plugin indexes instead of checking a specific package.' },
+              dir: { type: 'string', description: 'Absolute local plugin directory to check.' },
+            },
+            additionalProperties: false,
+          },
+          output: OUTPUT_TEXT,
+          async execute(args, exec) {
+            try {
+              const q = String(args?.query ?? '').trim()
+              if (q !== '') {
+                const res = await searchMarket({ query: q })
+                return JSON.stringify(res, null, 2)
+              }
+              const report = await runPreview({ spec: args?.spec, dir: args?.dir }, exec?.signal)
+              return JSON.stringify({
+                name: report.meta?.name,
+                version: report.meta?.version,
+                verdict: report.verdict,
+                outOfScope: report.outOfScope === true,
+                summary: report.summary,
+                spec: report.spec,
+                source: report.source,
+                runtimeVersion: report.runtimeVersion,
+                scannedFiles: report.scannedFiles,
+                findings: (report.findings || []).map(f => ({ level: f.level, title: f.title, detail: f.detail, evidence: f.evidence })),
+              }, null, 2)
+            } catch (err) {
+              return `community_guard_check failed: ${messageOf(err)}`
+            }
+          },
+        }))
+        disposers.push(toolCtx.register({
+          name: 'community_guard_install',
+          description:
+            'Install a DSH community plugin safely: always runs community_guard_check first in memory, blocks verdict=red by default (unless force=true after explicit user consent), creates a configuration snapshot for rollback, then installs and enables the bundle via pluginManager. Never use for official @deepseek-ai packages.',
+          parameters: {
+            type: 'object',
+            properties: {
+              spec: { type: 'string', description: 'Package spec such as dsh-mnemon or dsh-mnemon@1.2.3, or a local plugin directory path.' },
+              force: { type: 'boolean', description: 'Only set true if the user explicitly approved installing a plugin that hit red-line checks.' },
+            },
+            required: ['spec'],
+            additionalProperties: false,
+          },
+          output: OUTPUT_TEXT,
+          async execute(args, exec) {
+            try {
+              exec?.signal?.throwIfAborted?.()
+              const result = await installViaGuard({ spec: args?.spec, force: args?.force === true })
+              return JSON.stringify(result.ok ? result.value : { error: result.error }, null, 2)
+            } catch (err) {
+              return `community_guard_install failed: ${messageOf(err)}`
+            }
+          },
+        }))
+        return () => { for (const d of disposers) { try { d?.() } catch { /* ignore */ } } }
+      }, 'community-guard: model safety tools')
     })
   }
 

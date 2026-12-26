@@ -43,18 +43,27 @@ function createMockCtx(options = {}) {
     },
     async installBundle() { return { application: 'applied' } },
   }
+  const registeredTools = new Map()
+  const tools = {
+    register(def) {
+      registeredTools.set(def.name, def)
+      return () => registeredTools.delete(def.name)
+    },
+  }
   const ctx = {
     logger: { info() {}, warn() {}, debug() {} },
     get(service) {
       if (service === 'pluginManager') return pluginManager
       if (service === 'profileContext') return { startedBundles: ['@deepseek-ai/dsh-base', 'dsh-mnemon'] }
+      if (service === 'tools') return tools
       return undefined
     },
     inject(deps, cb) {
-      cb({ effect: fn => fn(), connection })
+      if (deps.includes('tools')) cb({ tools, effect: fn => fn() })
+      else cb({ effect: fn => fn(), connection })
     },
   }
-  return { ctx, routes }
+  return { ctx, routes, registeredTools }
 }
 
 test('Host RPC routes: scope protection, toggles and snapshot restore', async (t) => {
@@ -72,8 +81,13 @@ test('Host RPC routes: scope protection, toggles and snapshot restore', async (t
     else process.env.DSH_PROFILE_DIR = prevProfileDir
   })
 
-  const { ctx, routes } = createMockCtx()
+  const { ctx, routes, registeredTools } = createMockCtx()
   apply(ctx, { storageDir })
+
+  assert.equal(registeredTools.has('community_guard_check'), true, 'model check tool registered')
+  assert.equal(registeredTools.has('community_guard_install'), true, 'model install tool registered')
+  const checkRes = JSON.parse(await registeredTools.get('community_guard_check').execute({ dir: profileDir }, {}))
+  assert.equal(typeof checkRes.verdict, 'string', 'local dir check returns verdict')
 
   async function call(endpoint, payload = {}) {
     const route = routes.get(`/api/community-guard/${endpoint}`)

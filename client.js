@@ -16,12 +16,8 @@ window.__ModuleLoader__.load({
       zh: {
         nav: '社区插件体检',
         title: '社区插件体检',
-        blurb: '只针对 DSH 社区插件：装前花三秒看一眼会不会搞坏宿主，装完清爽管理。',
-        modeBlock: '红线默认拦截',
-        modeWarn: '只提醒不拦截',
-        modeHint: '只改本插件页的安装按钮行为，不影响你在别处安装。',
-        scopeNote: '只管社区插件；@deepseek-ai 官方插件和 xmarket / 跨 Agent 导入的不在这里检查。',
-        tabPreview: '装前预览',
+        blurb: '只针对 DSH 社区插件：装前体检交给会话模型（工具 community_guard_check / community_guard_install），这里负责装后管理和回滚。',
+        scopeNote: '只管社区插件；@deepseek-ai 官方插件和 xmarket / 跨 Agent 导入的不在这里检查。想装社区插件时直接对模型说「帮我检查一下 xxx 能不能装」即可。',
         tabInstalled: '已装管理',
         tabUsage: '闲置提醒',
         tabRollback: '快照回滚',
@@ -48,12 +44,8 @@ window.__ModuleLoader__.load({
       en: {
         nav: 'Community Guard',
         title: 'Community Plugin Guard',
-        blurb: 'Pre-install preview for DSH community plugins. Keeps host config safe.',
-        modeBlock: 'Block red lines',
-        modeWarn: 'Warn only',
-        modeHint: 'Only affects installs made from this page.',
+        blurb: 'Community plugin manager. Pre-install checks run through the agent tools community_guard_check / community_guard_install.',
         scopeNote: 'Community plugins only; official @deepseek-ai bundles and cross-agent imports are excluded.',
-        tabPreview: 'Preview',
         tabInstalled: 'Installed',
         tabUsage: 'Idle',
         tabRollback: 'Rollback',
@@ -127,79 +119,14 @@ window.__ModuleLoader__.load({
       }, props.children)
     }
 
-    function PreviewCard(props) {
-      const { report, rpc, t, onChanged, busy, setBusy } = props
-      const [error, setError] = React.useState('')
-      if (!report) return null
-      const style = LEVEL_STYLE[report.verdict] || LEVEL_STYLE.info
-
-      async function doInstall(force) {
-        setBusy('install')
-        setError('')
-        try {
-          const res = await rpc('install', { spec: report.spec, name: report.meta?.name, version: report.meta?.version, preview: report, force })
-          if (res.error) {
-            setError(res.error.message || '安装未执行')
-            if (res.error.details?.preview) {
-              // Parent already holds the preview; surface the message.
-            }
-          } else {
-            onChanged?.(res)
-          }
-        } catch (err) {
-          setError(err.message || String(err))
-        } finally {
-          setBusy('')
-        }
-      }
-
-      const canInstall = report.verdict !== 'red' || props.mode === 'warn' || props.forceAllowed === true
-
-      return h(Card, {
-        title: `${report.meta?.name || ''}${report.meta?.version ? ' @ ' + report.meta.version : ''}`,
-        actions: h(Badge, { tone: report.verdict }, t(style.labelKey)),
-      }, [
-        h('p', { className: 'cg-summary', key: 'summary', style: { color: style.color } }, report.summary || ''),
-        report.meta?.description ? h('p', { className: 'cg-desc', key: 'desc' }, report.meta.description) : null,
-        report.findings.length === 0
-          ? h('div', { className: 'cg-empty-mini', key: 'none' }, '5 项宿主安全检查全部通过')
-          : h('ul', { className: 'cg-findings', key: 'findings' }, report.findings.map((f, i) => h('li', { className: 'cg-finding', key: i }, [
-            h('div', { className: 'cg-finding-head', key: 'h' }, [
-              h('span', { className: `cg-dot cg-dot-${f.level}`, key: 'dot' }),
-              h('span', { className: 'cg-finding-title', key: 't' }, f.title),
-            ]),
-            h('div', { className: 'cg-finding-detail', key: 'd' }, f.detail),
-            f.evidence ? h('code', { className: 'cg-evidence', key: 'e' }, f.evidence) : null,
-          ]))),
-        h('div', { className: 'cg-meta', key: 'meta' },
-          `来源：${report.source === 'market' ? 'DSH 社区索引' : report.source === 'local' ? '本地目录' : 'npm'} · 扫描 ${report.scannedFiles || 0} 个文件 · 未执行任何代码`),
-        report.outOfScope ? null : h('div', { className: 'cg-actions-row', key: 'actions' }, [
-          canInstall
-            ? h(Button, { key: 'install', variant: 'primary', busy: busy === 'install', onClick: () => doInstall(false) },
-                busy === 'install' ? t('installing') : t('installBtn'))
-            : h(Button, { key: 'force', variant: 'danger', busy: busy === 'install', onClick: () => doInstall(true) }, t('forceBtn')),
-        ]),
-        error ? h('div', { className: 'cg-error', key: 'err' }, error) : null,
-      ])
-    }
-
     function GuardSection(props) {
       const { rpc, t } = props
-      const [tab, setTab] = React.useState('preview')
+      const [tab, setTab] = React.useState('installed')
       const [usage, setUsage] = React.useState(null)
-      const [mode, setMode] = React.useState('block')
-      const [input, setInput] = React.useState('')
-      const [report, setReport] = React.useState(null)
-      const [searchQuery, setSearchQuery] = React.useState('')
-      const [searchResults, setSearchResults] = React.useState([])
       const [installed, setInstalled] = React.useState(null)
       const [busy, setBusy] = React.useState('')
       const [notice, setNotice] = React.useState('')
       const [error, setError] = React.useState('')
-
-      React.useEffect(() => {
-        rpc('status').then(res => { if (res?.preferences?.mode) setMode(res.preferences.mode) }).catch(() => {})
-      }, [])
 
       function loadInstalled() {
         setError('')
@@ -215,27 +142,6 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (tab === 'installed') loadInstalled()
       }, [tab])
-
-      function runPreview(overrides) {
-        const payload = overrides || { spec: input.trim() }
-        if (!payload.spec && !payload.name) return
-        setBusy('preview')
-        setError('')
-        setReport(null)
-        rpc('preview', payload)
-          .then(setReport)
-          .catch(err => setError(err.message))
-          .finally(() => setBusy(''))
-      }
-
-      function doSearch() {
-        setBusy('search')
-        setError('')
-        rpc('market/search', { query: searchQuery.trim() })
-          .then(res => setSearchResults(res.entries || []))
-          .catch(err => setError(err.message))
-          .finally(() => setBusy(''))
-      }
 
       function toggleItem(kind, id, enabled) {
         setBusy(`${kind}:${id}`)
@@ -301,7 +207,7 @@ window.__ModuleLoader__.load({
         ]),
         h('div', { className: 'cg-toolbar', key: 'toolbar' }, [
           h('div', { className: 'cg-tabs', role: 'tablist' }, [
-            ['preview', t('tabPreview')], ['installed', t('tabInstalled')],
+            ['installed', t('tabInstalled')],
             ['usage', `${t('tabUsage')}${usage?.staleCount > 0 ? ` (${usage.staleCount})` : ''}`],
             ['rollback', t('tabRollback')],
           ].map(([key, label]) => h('button', {
@@ -312,18 +218,6 @@ window.__ModuleLoader__.load({
             className: `cg-tab${tab === key ? ' is-active' : ''}`,
             onClick: () => { setTab(key); setNotice(''); setError('') },
           }, label))),
-          h('div', { className: 'cg-mode', key: 'mode' }, [
-            h('button', {
-              type: 'button',
-              className: `cg-chip${mode === 'block' ? ' is-on' : ''}`,
-              onClick: () => { setMode('block'); rpc('config/update', { mode: 'block' }).catch(() => {}) },
-            }, t('modeBlock')),
-            h('button', {
-              type: 'button',
-              className: `cg-chip${mode === 'warn' ? ' is-on' : ''}`,
-              onClick: () => { setMode('warn'); rpc('config/update', { mode: 'warn' }).catch(() => {}) },
-            }, t('modeWarn')),
-          ]),
         ]),
         notice ? h('div', { className: 'cg-notice', key: 'notice', role: 'status' }, notice) : null,
         error ? h('div', { className: 'cg-error', key: 'error' }, error) : null,
@@ -378,50 +272,7 @@ window.__ModuleLoader__.load({
           ]),
         ]) : null,
 
-        tab === 'preview' ? h('div', { className: 'cg-tab-body', key: 'preview' }, [
-          h(Card, { key: 'input-card' }, [
-            h('div', { className: 'cg-input-row', key: 'row' }, [
-              h('input', {
-                className: 'cg-input',
-                value: input,
-                placeholder: t('inputPlaceholder'),
-                onChange: e => setInput(e.target.value),
-                onKeyDown: e => { if (e.key === 'Enter') runPreview() },
-              }),
-              h(Button, { variant: 'primary', busy: busy === 'preview', onClick: () => runPreview() },
-                busy === 'preview' ? t('checking') : t('previewBtn')),
-            ]),
-            h('p', { className: 'cg-hint', key: 'hint' }, t('modeHint')),
-          ]),
-          h('details', { className: 'cg-details', key: 'search' }, [
-            h('summary', { key: 's' }, t('checkMore')),
-            h('div', { className: 'cg-input-row', key: 'sr' }, [
-              h('input', {
-                className: 'cg-input',
-                value: searchQuery,
-                placeholder: '在社区索引中搜索关键词…',
-                onChange: e => setSearchQuery(e.target.value),
-                onKeyDown: e => { if (e.key === 'Enter') doSearch() },
-              }),
-              h(Button, { busy: busy === 'search', onClick: doSearch }, t('searchBtn')),
-            ]),
-            searchResults.length > 0 ? h('ul', { className: 'cg-search-list', key: 'list' }, searchResults.map(item => h('li', { className: 'cg-search-item', key: item.name }, [
-              h('div', { className: 'cg-search-main', key: 'm' }, [
-                h('div', { className: 'cg-search-name', key: 'n' }, `${item.name} @ ${item.version}`),
-                h('div', { className: 'cg-search-desc', key: 'd' }, item.description),
-              ]),
-              h(Button, {
-                key: 'b',
-                busy: busy === 'preview',
-                onClick: () => runPreview({ name: item.name, version: item.version, indexUrl: item.indexUrl }),
-              }, t('previewBtn')),
-            ]))) : null,
-          ]),
-          report ? h(PreviewCard, { key: 'report', report, rpc, t, busy, setBusy, mode, onChanged: (res) => {
-            setNotice(`${res.nextStep || '安装流程结束'}（已自动保存快照 ${res.snapshot?.id || ''}）`)
-            setReport(res.preview ? { ...report } : report)
-          } }) : null,
-        ]) : null,
+
 
         tab === 'installed' ? h('div', { className: 'cg-tab-body', key: 'installed' }, [
           h(Card, {
