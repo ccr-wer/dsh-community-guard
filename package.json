@@ -1,6 +1,6 @@
 {
   "name": "dsh-community-guard",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "模型侧装前体检工具、社区插件开关管理与非原生插件闲置提醒。",
   "type": "module",
   "main": "index.js",
@@ -44,7 +44,9 @@
   "keywords": [
     "dsh",
     "dsh-plugin",
-    "WorkBuddy",
+    "deepseek",
+    "cordis",
+    "security",
     "plugin-check",
     "preinstall"
   ],
