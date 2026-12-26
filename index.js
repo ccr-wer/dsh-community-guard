@@ -5,12 +5,12 @@
  * imports converted by xmarket / plugin-bridge — those have their own guard).
  *
  * What it does:
- *   1. Pre-install preview: downloads only the published tarball in memory
- *      (never writes it to disk, never runs scripts), checks 5 host-safety rules.
- *   2. Simple management: enable/disable community bundles or plugin rows, with
- *      a hard guard refusing to touch official bundles or itself.
- *   3. Snapshots & rollback: saves profile package.json / cordis.patch.yml /
- *      pnpm-lock.yaml before every install made through this plugin.
+ *   1. Model pre-install safety tools (community_guard_check / community_guard_install):
+ *      downloads only the published tarball in memory (never writes it to disk,
+ *      never runs scripts), checks 5 host-safety rules before installing.
+ *   2. Simple management & idle reminders: enable/disable community bundles or
+ *      plugin rows (never official bundles or itself), and remind about non-official
+ *      plugins unused for over 7 days.
  */
 
 import fs from 'node:fs/promises'
@@ -19,7 +19,6 @@ import path from 'node:path'
 import { readTarGz } from './lib/tar.js'
 import { evaluatePackage } from './lib/checker.js'
 import { isCommunityPackage, isOfficialPackage, isCrossAgentBundle } from './lib/scope.js'
-import { createSnapshot, listSnapshots, restoreSnapshot } from './lib/snapshots.js'
 import { collectThirdPartyPackages, attributeTools, summarizeUsage } from './lib/usage.js'
 
 export const name = 'dsh-community-guard'
@@ -33,9 +32,6 @@ const RPC_ENDPOINTS = Object.freeze([
   'status',
   'installed/list',
   'installed/toggle',
-  'snapshots/list',
-  'snapshots/create',
-  'snapshots/restore',
   'usage/list',
   'usage/mute',
   'usage/mark-used',
@@ -473,11 +469,10 @@ export function apply(ctx, config = {}) {
     const manager = ctx.get('pluginManager')
     const pc = ctx.get('profileContext')
     const startedBundles = pc?.startedBundles || []
-    if (!manager) return { bundles: [], plugins: [], snapshots: await listSnapshots(storageDir) }
-    const [bundles, plugins, snaps] = await Promise.all([
+    if (!manager) return { bundles: [], plugins: [] }
+    const [bundles, plugins] = await Promise.all([
       manager.listBundles(),
       manager.listPlugins(),
-      listSnapshots(storageDir),
     ])
     const managedBundles = (bundles || []).map(b => bundleToManaged(b, startedBundles)).filter(Boolean)
     const managedBundleNames = new Set(managedBundles.map(b => b.name))
@@ -517,7 +512,6 @@ export function apply(ctx, config = {}) {
       bundles: managedBundles,
       plugins: managedPlugins,
       coveredBundles: [...managedBundleNames],
-      snapshots: snaps,
     }
   }
 
@@ -555,10 +549,9 @@ export function apply(ctx, config = {}) {
     const preview = payload.preview || await runPreview({ spec, name: payload.name, version: payload.version })
     if (preview.outOfScope) throw new Error(preview.summary)
     if (preview.verdict === 'red' && prefs.mode === 'block' && !force) {
-      return failure('red-line-blocked', '命中高风险项，默认阻止安装。若你确认要冒险，可点「仍要安装」。', { preview })
+      return failure('red-line-blocked', '命中高风险项，默认阻止安装。只有用户明确确认风险后才可用 force=true 安装。', { preview })
     }
 
-    const snapshot = await createSnapshot(profileDir, storageDir, preview.meta?.name || 'plugin')
     const installSpec = spec || preview.spec
     const result = await manager.installBundle(installSpec, {
       enabled: true,
@@ -573,7 +566,6 @@ export function apply(ctx, config = {}) {
         : failed
           ? `安装未成功：${result?.error?.message || result?.error?.code || result?.application || '未知原因'}`
           : '已安装并启用。',
-      snapshot,
       preview: {
         name: preview.meta?.name,
         version: preview.meta?.version,
@@ -594,18 +586,6 @@ export function apply(ctx, config = {}) {
           return success(await toggleManaged(payload))
         } catch (error) {
           return failure('toggle-failed', messageOf(error))
-        }
-      }
-      case 'snapshots/list':
-        return success({ snapshots: await listSnapshots(storageDir) })
-      case 'snapshots/create':
-        return success({ snapshot: await createSnapshot(profileDir, storageDir, payload?.label || 'manual') })
-      case 'snapshots/restore': {
-        try {
-          const restored = await restoreSnapshot(profileDir, storageDir, payload?.id)
-          return success({ restored, nextStep: '已恢复配置快照，请重启 DSH 使其完全生效。' })
-        } catch (error) {
-          return failure('restore-failed', messageOf(error))
         }
       }
       case 'usage/list':
@@ -742,7 +722,7 @@ export function apply(ctx, config = {}) {
         disposers.push(toolCtx.register({
           name: 'community_guard_install',
           description:
-            'Install a DSH community plugin safely: always runs community_guard_check first in memory, blocks verdict=red by default (unless force=true after explicit user consent), creates a configuration snapshot for rollback, then installs and enables the bundle via pluginManager. Never use for official @deepseek-ai packages.',
+            'Install a DSH community plugin safely: always runs community_guard_check first in memory, blocks verdict=red by default (unless force=true after explicit user consent), then installs and enables the bundle via pluginManager. Never use for official @deepseek-ai packages.',
           parameters: {
             type: 'object',
             properties: {

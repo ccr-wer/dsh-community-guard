@@ -4,7 +4,6 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { apply } from '../index.js'
-import { createSnapshot, restoreSnapshot, listSnapshots } from '../lib/snapshots.js'
 
 function createMockCtx(options = {}) {
   const routes = new Map()
@@ -66,7 +65,7 @@ function createMockCtx(options = {}) {
   return { ctx, routes, registeredTools }
 }
 
-test('Host RPC routes: scope protection, toggles and snapshot restore', async (t) => {
+test('Host RPC routes and model tools: scope protection and toggles', async (t) => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cg-host-'))
   const profileDir = path.join(tmpRoot, 'profile')
   const storageDir = path.join(tmpRoot, 'storage')
@@ -116,14 +115,5 @@ test('Host RPC routes: scope protection, toggles and snapshot restore', async (t
   const blockOfficial = await call('installed/toggle', { kind: 'bundle', id: '@deepseek-ai/dsh-base', enabled: false })
   assert.equal(blockOfficial.result.ok, false, 'official bundle toggle must be rejected')
 
-  const snap = await createSnapshot(profileDir, storageDir, 'test')
-  await fs.writeFile(path.join(profileDir, 'cordis.patch.yml'), '- id: broken\n  disabled: true\n')
-  const snapsBeforeRestore = await listSnapshots(storageDir)
-  assert.equal(snapsBeforeRestore.length, 1)
-
-  const restored = await call('snapshots/restore', { id: snap.id })
-  assert.equal(restored.result.ok, true)
-  const content = await fs.readFile(path.join(profileDir, 'cordis.patch.yml'), 'utf8')
-  assert.equal(content, '[]\n')
-  void restoreSnapshot
+  assert.equal(routes.has('/api/community-guard/snapshots/restore'), false, 'snapshot endpoints removed')
 })

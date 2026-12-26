@@ -16,30 +16,14 @@ window.__ModuleLoader__.load({
       zh: {
         nav: '社区插件体检',
         title: '社区插件体检',
-        blurb: '只针对 DSH 社区插件：装前体检交给会话模型（工具 community_guard_check / community_guard_install），这里负责装后管理和回滚。',
+        blurb: '只针对 DSH 社区插件：装前体检交给会话模型（工具 community_guard_check / community_guard_install），这里负责装后开关和闲置清理。',
         scopeNote: '只管社区插件；@deepseek-ai 官方插件和 xmarket / 跨 Agent 导入的不在这里检查。想装社区插件时直接对模型说「帮我检查一下 xxx 能不能装」即可。',
         tabInstalled: '已装管理',
         tabUsage: '闲置提醒',
-        tabRollback: '快照回滚',
-        inputPlaceholder: '输入社区插件名（如 dsh-mnemon）或 pkg@version',
-        previewBtn: '开始预览',
-        checking: '正在拉取并检查…',
-        checkMore: '从社区索引找',
-        searchBtn: '搜索',
-        verdictOk: '可以安装',
-        verdictWarn: '看一眼',
-        verdictRed: '别装',
-        installBtn: '安装这个插件',
-        installing: '安装中…',
-        forceBtn: '仍要安装（我已确认风险）',
         refresh: '重新扫描',
         enable: '启用',
         disable: '停用',
-        backup: '立即备份快照',
-        restore: '恢复此快照',
         emptyInstalled: '没有找到可管理的社区插件（官方与跨 Agent 导入的已排除）。',
-        emptySnapshots: '还没有快照。通过本插件安装会自动保存一份，也可以点「立即备份快照」。',
-        hintRollback: '恢复快照会把 profile 的 package.json 与 cordis.patch.yml 写回备份时的样子；重启 DSH 后完全生效。',
       },
       en: {
         nav: 'Community Guard',
@@ -48,26 +32,10 @@ window.__ModuleLoader__.load({
         scopeNote: 'Community plugins only; official @deepseek-ai bundles and cross-agent imports are excluded.',
         tabInstalled: 'Installed',
         tabUsage: 'Idle',
-        tabRollback: 'Rollback',
-        inputPlaceholder: 'Package name (e.g. dsh-mnemon) or pkg@version',
-        previewBtn: 'Preview',
-        checking: 'Fetching and checking…',
-        checkMore: 'From community index',
-        searchBtn: 'Search',
-        verdictOk: 'OK to install',
-        verdictWarn: 'Review',
-        verdictRed: 'Avoid',
-        installBtn: 'Install',
-        installing: 'Installing…',
-        forceBtn: 'Install anyway',
         refresh: 'Refresh',
         enable: 'Enable',
         disable: 'Disable',
-        backup: 'Backup snapshot now',
-        restore: 'Restore',
         emptyInstalled: 'No community plugins to manage.',
-        emptySnapshots: 'No snapshots yet.',
-        hintRollback: 'Restores package.json and cordis.patch.yml. Restart DSH afterwards.',
       },
     }
 
@@ -155,14 +123,6 @@ window.__ModuleLoader__.load({
           .finally(() => setBusy(''))
       }
 
-      function makeSnapshot() {
-        setBusy('snapshot')
-        rpc('snapshots/create', { label: 'manual' })
-          .then(() => { setNotice('已保存当前 profile 快照'); loadInstalled() })
-          .catch(err => setError(err.message))
-          .finally(() => setBusy(''))
-      }
-
       function toggleUsagePlugin(item, enabled) {
         if (item.kind !== 'bundle') return
         setBusy(`bundle:${item.name}`)
@@ -191,14 +151,6 @@ window.__ModuleLoader__.load({
           .finally(() => setBusy(''))
       }
 
-      function restoreSnap(id) {
-        setBusy(`restore:${id}`)
-        rpc('snapshots/restore', { id })
-          .then(res => setNotice(res.nextStep || '已恢复'))
-          .catch(err => setError(err.message))
-          .finally(() => setBusy(''))
-      }
-
       return h('div', { className: 'cg-root' }, [
         h('div', { className: 'cg-header', key: 'header' }, [
           h('h1', { className: 'cg-title', key: 'title' }, t('title')),
@@ -209,7 +161,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cg-tabs', role: 'tablist' }, [
             ['installed', t('tabInstalled')],
             ['usage', `${t('tabUsage')}${usage?.staleCount > 0 ? ` (${usage.staleCount})` : ''}`],
-            ['rollback', t('tabRollback')],
           ].map(([key, label]) => h('button', {
             key,
             type: 'button',
@@ -313,29 +264,6 @@ window.__ModuleLoader__.load({
           ]),
         ]) : null,
 
-        tab === 'rollback' ? h('div', { className: 'cg-tab-body', key: 'rollback' }, [
-          h(Card, {
-            key: 'snaps',
-            title: '安装前快照',
-            actions: h(Button, { variant: 'primary', busy: busy === 'snapshot', onClick: makeSnapshot }, t('backup')),
-          }, [
-            h('p', { className: 'cg-hint', key: 'hint' }, t('hintRollback')),
-            !installed || installed.snapshots.length === 0
-              ? h('div', { className: 'cg-empty', key: 'empty' }, t('emptySnapshots'))
-              : installed.snapshots.map(s => h('div', { className: 'cg-row-item', key: s.id }, [
-                h('div', { className: 'cg-row-main', key: 'm' }, [
-                  h('div', { className: 'cg-row-name', key: 'n' }, s.label),
-                  h('div', { className: 'cg-row-desc', key: 'd' }, `${new Date(s.createdAt).toLocaleString()} · 包含 ${(s.files || []).join(', ')}`),
-                ]),
-                h(Button, {
-                  key: 'r',
-                  variant: 'danger',
-                  busy: busy === `restore:${s.id}`,
-                  onClick: () => restoreSnap(s.id),
-                }, t('restore')),
-              ])),
-          ]),
-        ]) : null,
       ])
     }
 
