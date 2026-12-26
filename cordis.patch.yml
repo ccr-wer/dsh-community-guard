@@ -1,0 +1,6 @@
+# Registers dsh-community-guard in the profile without changing any existing entry.
+- insert:
+    - id: community-guard
+      name: 'dsh-community-guard'
+      config:
+        mode: block

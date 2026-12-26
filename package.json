@@ -1,0 +1,60 @@
+{
+  "name": "dsh-community-guard",
+  "version": "0.1.0",
+  "description": "装前预览、轻量管理、一键回滚：只针对 DSH 社区插件的安装前体检，守住宿主配置不被搞坏。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "docs",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "WorkBuddy",
+    "plugin-check",
+    "preinstall"
+  ],
+  "author": "ccr-wer",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.3.0-rc.5 <0.4.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
