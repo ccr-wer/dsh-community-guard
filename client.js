@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
         scopeNote: '只管社区插件；@deepseek-ai 官方插件和 xmarket / 跨 Agent 导入的不在这里检查。',
         tabPreview: '装前预览',
         tabInstalled: '已装管理',
+        tabUsage: '闲置提醒',
         tabRollback: '快照回滚',
         inputPlaceholder: '输入社区插件名（如 dsh-mnemon）或 pkg@version',
         previewBtn: '开始预览',
@@ -54,6 +55,7 @@ window.__ModuleLoader__.load({
         scopeNote: 'Community plugins only; official @deepseek-ai bundles and cross-agent imports are excluded.',
         tabPreview: 'Preview',
         tabInstalled: 'Installed',
+        tabUsage: 'Idle',
         tabRollback: 'Rollback',
         inputPlaceholder: 'Package name (e.g. dsh-mnemon) or pkg@version',
         previewBtn: 'Preview',
@@ -184,6 +186,7 @@ window.__ModuleLoader__.load({
     function GuardSection(props) {
       const { rpc, t } = props
       const [tab, setTab] = React.useState('preview')
+      const [usage, setUsage] = React.useState(null)
       const [mode, setMode] = React.useState('block')
       const [input, setInput] = React.useState('')
       const [report, setReport] = React.useState(null)
@@ -202,6 +205,12 @@ window.__ModuleLoader__.load({
         setError('')
         rpc('installed/list').then(setInstalled).catch(err => setError(err.message))
       }
+
+      function loadUsage() {
+        rpc('usage/list').then(setUsage).catch(() => {})
+      }
+
+      React.useEffect(() => { loadUsage() }, [])
 
       React.useEffect(() => {
         if (tab === 'installed') loadInstalled()
@@ -248,6 +257,34 @@ window.__ModuleLoader__.load({
           .finally(() => setBusy(''))
       }
 
+      function toggleUsagePlugin(item, enabled) {
+        if (item.kind !== 'bundle') return
+        setBusy(`bundle:${item.name}`)
+        rpc('installed/toggle', { kind: 'bundle', id: item.name, enabled })
+          .then(res => {
+            setNotice(`${item.name}：${res.nextStep || (enabled ? '已启用' : '已停用')}`)
+            loadUsage()
+          })
+          .catch(err => setError(err.message))
+          .finally(() => setBusy(''))
+      }
+
+      function muteUsage(name, muted) {
+        setBusy(`mute:${name}`)
+        rpc('usage/mute', { name, muted })
+          .then(() => loadUsage())
+          .catch(err => setError(err.message))
+          .finally(() => setBusy(''))
+      }
+
+      function markUsed(name) {
+        setBusy(`used:${name}`)
+        rpc('usage/mark-used', { name })
+          .then(() => loadUsage())
+          .catch(err => setError(err.message))
+          .finally(() => setBusy(''))
+      }
+
       function restoreSnap(id) {
         setBusy(`restore:${id}`)
         rpc('snapshots/restore', { id })
@@ -264,7 +301,9 @@ window.__ModuleLoader__.load({
         ]),
         h('div', { className: 'cg-toolbar', key: 'toolbar' }, [
           h('div', { className: 'cg-tabs', role: 'tablist' }, [
-            ['preview', t('tabPreview')], ['installed', t('tabInstalled')], ['rollback', t('tabRollback')],
+            ['preview', t('tabPreview')], ['installed', t('tabInstalled')],
+            ['usage', `${t('tabUsage')}${usage?.staleCount > 0 ? ` (${usage.staleCount})` : ''}`],
+            ['rollback', t('tabRollback')],
           ].map(([key, label]) => h('button', {
             key,
             type: 'button',
@@ -288,6 +327,56 @@ window.__ModuleLoader__.load({
         ]),
         notice ? h('div', { className: 'cg-notice', key: 'notice', role: 'status' }, notice) : null,
         error ? h('div', { className: 'cg-error', key: 'error' }, error) : null,
+        tab !== 'usage' && usage?.staleCount > 0 ? h('div', { className: 'cg-idle-banner', key: 'idle-banner' }, [
+          h('div', { className: 'cg-idle-banner-text', key: 't' }, [
+            h('strong', null, `有 ${usage.staleCount} 个非原生插件超过 ${usage.thresholdDays || 7} 天未被使用`),
+            h('span', { className: 'cg-idle-sub' }, '建议关闭不常用的插件以减轻启动与运行负担。'),
+          ]),
+          h('div', { className: 'cg-idle-banner-actions', key: 'a' }, usage.plugins.filter(p => p.stale).slice(0, 3).map(p => h('div', { className: 'cg-idle-mini', key: p.name }, [
+            h('span', { className: 'cg-idle-name', key: 'n' }, p.name),
+            p.kind === 'bundle'
+              ? h(Button, { variant: 'danger', busy: busy === `bundle:${p.name}`, onClick: () => toggleUsagePlugin(p, false) }, '关闭')
+              : null,
+          ]))),
+        ]) : null,
+
+        tab === 'usage' ? h('div', { className: 'cg-tab-body', key: 'usage' }, [
+          h(Card, {
+            key: 'usage-card',
+            title: '非原生插件使用情况',
+            actions: h(Button, { busy: busy === 'usage-refresh', onClick: () => { setBusy('usage-refresh'); Promise.resolve(loadUsage()).finally(() => setBusy('')) } }, t('refresh')),
+          }, [
+            h('p', { className: 'cg-hint', key: 'u-hint' }, '统计所有非 @deepseek-ai 官方插件（含社区与跨 Agent 导入的插件）。统计口径：模型调用（按 provider）和工具执行（按工具归属）；纯界面皮肤/后台服务型插件若超过 7 天没触发上述事件，会提示你确认。不会自动关闭任何插件。'),
+            !usage || usage.plugins.length === 0
+              ? h('div', { className: 'cg-empty', key: 'u-empty' }, '未发现非原生插件。')
+              : usage.plugins.map(item => h('div', { className: `cg-row-item${item.stale ? ' is-stale' : ''}`, key: item.name }, [
+                h('div', { className: 'cg-row-main', key: 'm' }, [
+                  h('div', { className: 'cg-row-name', key: 'n' }, [
+                    item.name,
+                    item.stale ? h('span', { className: 'cg-stale-tag', key: 'tag' }, `超 ${usage.thresholdDays} 天未使用`) : null,
+                    !item.enabled ? h('span', { className: 'cg-muted-tag', key: 'off' }, '已停用') : null,
+                  ]),
+                  h('div', { className: 'cg-row-desc', key: 'd' }, item.muted
+                    ? '已忽略闲置提醒'
+                    : item.lastUsedAt
+                      ? `最近使用：${new Date(item.lastUsedAt).toLocaleString()}（${item.daysIdle < 1 ? '不到 1' : Math.floor(item.daysIdle)} 天前）· 工具调用 ${item.toolCount} 次 · 模型调用 ${item.modelCount} 次`
+                      : `近 ${usage.thresholdDays} 天内未观察到工具或模型调用记录（记录起点 ${new Date(item.firstSeenAt || Date.now()).toLocaleDateString()}）`),
+                ]),
+                h('div', { className: 'cg-actions-row', key: 'actions' }, [
+                  item.stale ? h(Button, { key: 'used', busy: busy === `used:${item.name}`, onClick: () => markUsed(item.name) }, '我还在用') : null,
+                  !item.muted ? h(Button, { key: 'mute', busy: busy === `mute:${item.name}`, onClick: () => muteUsage(item.name, true) }, '不再提醒') : null,
+                  item.kind === 'bundle' && !item.readOnly
+                    ? h(Button, {
+                        key: 'toggle',
+                        variant: item.enabled ? 'danger' : 'primary',
+                        busy: busy === `bundle:${item.name}`,
+                        onClick: () => toggleUsagePlugin(item, !item.enabled),
+                      }, item.enabled ? '关闭插件' : '重新开启')
+                    : null,
+                ]),
+              ])),
+          ]),
+        ]) : null,
 
         tab === 'preview' ? h('div', { className: 'cg-tab-body', key: 'preview' }, [
           h(Card, { key: 'input-card' }, [
@@ -461,6 +550,15 @@ window.__ModuleLoader__.load({
 .cg-subhead{margin:6px 0 0;font-size:13px;font-weight:600}
 .cg-notice{padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-success-primary,#18a058);font-size:12px;line-height:18px}
 .cg-error{padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-state-error-primary,#d03050);font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.cg-idle-banner{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border-radius:10px;border:1px solid var(--dsw-alias-state-warn-label,#d48806);background:var(--dsw-alias-bg-module-platform)}
+.cg-idle-banner-text{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--dsw-alias-label-primary)}
+.cg-idle-sub{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.cg-idle-banner-actions{display:flex;gap:10px;flex-wrap:wrap}
+.cg-idle-mini{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2)}
+.cg-idle-name{font-size:12px;font-family:var(--dsw-font-mono,ui-monospace,monospace)}
+.cg-stale-tag{margin-left:8px;padding:2px 7px;border-radius:6px;background:rgba(208,48,80,.12);color:var(--dsw-alias-state-error-primary,#d03050);font-size:11px;font-weight:600}
+.cg-muted-tag{margin-left:8px;padding:2px 7px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);font-size:11px}
+.cg-row-item.is-stale{background:rgba(208,48,80,.03);border-radius:8px;padding:10px}
 `
 
     const INJECT = ['slots', 'locale', 'connection']

@@ -20,6 +20,7 @@ import { readTarGz } from './lib/tar.js'
 import { evaluatePackage } from './lib/checker.js'
 import { isCommunityPackage, isOfficialPackage, isCrossAgentBundle } from './lib/scope.js'
 import { createSnapshot, listSnapshots, restoreSnapshot } from './lib/snapshots.js'
+import { collectThirdPartyPackages, attributeTools, summarizeUsage } from './lib/usage.js'
 
 export const name = 'dsh-community-guard'
 export const inject = []
@@ -39,6 +40,9 @@ const RPC_ENDPOINTS = Object.freeze([
   'snapshots/list',
   'snapshots/create',
   'snapshots/restore',
+  'usage/list',
+  'usage/mute',
+  'usage/mark-used',
 ])
 
 const success = value => ({ ok: true, value })
@@ -87,7 +91,10 @@ export function apply(ctx, config = {}) {
     ? config.storageDir
     : path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'community-guard')
   const configFile = path.join(storageDir, 'config.json')
+  const usageFile = path.join(storageDir, 'usage.json')
   let prefs = { mode: config.mode === 'warn' ? 'warn' : 'block' }
+  let usageState = {}
+  let usageWriteTimer = null
   const previewCache = new Map()
 
   const log = (level, ...args) => {
@@ -105,6 +112,88 @@ export function apply(ctx, config = {}) {
   async function savePrefs() {
     await fs.mkdir(storageDir, { recursive: true })
     await fs.writeFile(configFile, JSON.stringify(prefs, null, 2))
+  }
+
+  const usageReady = fs.mkdir(storageDir, { recursive: true })
+    .then(() => fs.readFile(usageFile, 'utf8'))
+    .then(raw => { usageState = JSON.parse(raw) || {} })
+    .catch(() => { usageState = {} })
+
+  function scheduleUsageSave() {
+    if (usageWriteTimer) return
+    usageWriteTimer = setTimeout(() => {
+      usageWriteTimer = null
+      fs.writeFile(usageFile, JSON.stringify(usageState, null, 2)).catch(() => {})
+    }, 1500)
+    usageWriteTimer.unref?.()
+  }
+
+  function recordUsage(nameKey, field) {
+    if (!nameKey) return
+    const now = Date.now()
+    const cur = usageState[nameKey] || { firstSeenAt: now, toolCount: 0, modelCount: 0, lastUsedAt: null }
+    cur.lastUsedAt = now
+    if (field === 'tool') cur.toolCount = (cur.toolCount || 0) + 1
+    if (field === 'model') cur.modelCount = (cur.modelCount || 0) + 1
+    usageState[nameKey] = cur
+    scheduleUsageSave()
+  }
+
+  // Provider attribution cache: providerId -> owning non-official package name.
+  let providerOwners = {}
+  async function refreshProviderOwners() {
+    try {
+      const llm = ctx.get('llm')
+      if (!llm || typeof llm.listProviders !== 'function') return
+      const providers = (llm.listProviders() || []).map(p => p.id || p)
+      const pkgs = await collectThirdPartyPackages(profileDir, ctx.get('pluginManager'), [path.join(profileDir, 'node_modules')])
+      const textsByPkg = new Map()
+      for (const pkg of pkgs.values()) {
+        if (!pkg.dir) continue
+        const buf = await readSmallIndexFiles(pkg.dir)
+        textsByPkg.set(pkg.name, buf)
+      }
+      for (const providerId of providers) {
+        for (const [pkgName, text] of textsByPkg) {
+          if (text.includes(`'${providerId}'`) || text.includes(`"${providerId}"`)) {
+            // Prefer a package whose name (or stripped prefix) matches the provider id.
+            const short = pkgName.replace(/^dsh-/, '')
+            if (short === providerId || short.startsWith(providerId + '-') || providerOwners[providerId] === undefined) {
+              providerOwners[providerId] = pkgName
+            }
+          }
+        }
+      }
+    } catch { /* optional */ }
+  }
+
+  const toolOwnerCache = new Map()
+  const listenerDisposers = []
+  const ctxOn = typeof ctx.on === 'function' ? ctx.on.bind(ctx) : null
+  const ctxEffect = typeof ctx.effect === 'function' ? ctx.effect.bind(ctx) : (fn) => { listenerDisposers.push(fn()) }
+
+  if (ctxOn) {
+    ctxEffect(() => ctxOn('llm/stream', (options, next) => {
+      try {
+        const pid = options?.provider
+        if (pid) {
+          const owner = providerOwners[pid]
+          if (owner && !SELF_NAMES.has(owner)) recordUsage(owner, 'model')
+        }
+      } catch { /* never block model calls */ }
+      return next()
+    }), 'community-guard: llm usage observer')
+
+    ctxEffect(() => ctxOn('tools/post-execute', (exec, _result, next) => {
+      try {
+        const toolName = exec?.name
+        if (toolName && toolOwnerCache.has(toolName)) {
+          const owner = toolOwnerCache.get(toolName)
+          if (owner && !SELF_NAMES.has(owner)) recordUsage(owner, 'tool')
+        }
+      } catch { /* never block tool calls */ }
+      return next()
+    }), 'community-guard: tool usage observer')
   }
 
   async function fetchJson(url, timeoutMs = 10_000, signal) {
@@ -525,9 +614,81 @@ export function apply(ctx, config = {}) {
           return failure('restore-failed', messageOf(error))
         }
       }
+      case 'usage/list':
+        return success(await buildUsageSummary())
+      case 'usage/mute': {
+        await usageReady
+        const key = String(payload?.name ?? '')
+        if (!key) return failure('invalid-input', '缺少插件名')
+        usageState[key] = { ...(usageState[key] || { firstSeenAt: Date.now(), toolCount: 0, modelCount: 0 }), muted: payload.muted === true }
+        scheduleUsageSave()
+        return success({ ok: true })
+      }
+      case 'usage/mark-used': {
+        await usageReady
+        const key = String(payload?.name ?? '')
+        if (!key) return failure('invalid-input', '缺少插件名')
+        recordUsage(key, 'manual')
+        usageState[key].manualUsedAt = Date.now()
+        scheduleUsageSave()
+        return success({ ok: true })
+      }
       default:
         return failure('not-found', `未知端点：${endpoint}`)
     }
+  }
+
+  async function readSmallIndexFiles(dir) {
+    // Read main entry files only — provider ids are string literals near registerAdapter calls.
+    const out = []
+    const roots = ['', 'lib', 'dist']
+    for (const sub of roots) {
+      try {
+        const full = path.join(dir, sub)
+        const entries = await fs.readdir(full)
+        for (const f of entries) {
+          if (!/\.(mjs|cjs|js)$/iu.test(f)) continue
+          const p = path.join(full, f)
+          const st = await fs.stat(p)
+          if (st.isFile() && st.size < 600000) out.push(await fs.readFile(p, 'utf8'))
+        }
+      } catch { /* next */ }
+    }
+    return out.join('\n')
+  }
+
+  let lastUsageScanAt = 0
+  async function buildUsageSummary() {
+    await usageReady
+    const now = Date.now()
+    if (now - lastUsageScanAt < 15_000) {
+      const manager = ctx.get('pluginManager')
+      const cachedPkgs = await collectThirdPartyPackages(profileDir, manager, [path.join(profileDir, 'node_modules')])
+      return summarizeUsage(cachedPkgs, usageState, now, 7)
+    }
+    lastUsageScanAt = now
+    await refreshProviderOwners()
+    const manager = ctx.get('pluginManager')
+    const pkgs = await collectThirdPartyPackages(profileDir, manager, [path.join(profileDir, 'node_modules')])
+    let activeTools = []
+    try {
+      activeTools = (ctx.get('tools')?.getAll?.() || []).map(t => t.name).filter(Boolean)
+    } catch { /* tools registry may be scoped */ }
+    await attributeTools(pkgs, activeTools)
+    toolOwnerCache.clear()
+    for (const pkg of pkgs.values()) {
+      for (const t of pkg.tools) toolOwnerCache.set(t, pkg.name)
+      // Provider mappings from static scan.
+      for (const [pid, owner] of Object.entries(providerOwners)) {
+        if (owner === pkg.name) pkg.providers.push(pid)
+      }
+    }
+    // Ensure every known non-official package has a firstSeenAt entry.
+    for (const pkg of pkgs.values()) {
+      if (!usageState[pkg.name]) usageState[pkg.name] = { firstSeenAt: Date.now(), toolCount: 0, modelCount: 0, lastUsedAt: null }
+    }
+    scheduleUsageSave()
+    return summarizeUsage(pkgs, usageState, Date.now(), 7)
   }
 
   if (typeof ctx.inject === 'function') {
