@@ -487,14 +487,26 @@ export function apply(ctx, config = {}) {
     const managedBundleNames = new Set(managedBundles.map(b => b.name))
 
     // Also list non-bundle community plugins registered in the profile (dependencies without bundle patch).
+    // Exclude rows already owned by a bundle (e.g. rows of @deepseek-ai/dsh-base).
+    const bundledRowIds = new Set()
+    for (const b of bundles || []) {
+      for (const row of b.rows || []) {
+        if (row.rowId) bundledRowIds.add(row.rowId)
+        if (row.entryId) bundledRowIds.add(row.entryId)
+      }
+    }
     const managedPlugins = []
     for (const p of plugins || []) {
       if (p.readOnlyReason || p.patchId == null) continue
       const mod = String(p.moduleName || '')
-      const short = mod.split('/')[0] || mod
-      if (!isCommunityPackage(short)) continue
+      if (bundledRowIds.has(p.patchId) || bundledRowIds.has(p.entryId)) continue
+      // Keep full scope for @scope/pkg names — splitting on '/' alone would yield '@deepseek-ai'.
+      const short = mod.startsWith('@')
+        ? mod.split('/').slice(0, 2).join('/')
+        : (mod.split('/')[0] || mod)
+      if (!isCommunityPackage(short) || isOfficialPackage(short)) continue
       if (SELF_NAMES.has(short) || isCrossAgentBundle(short, mod)) continue
-      if (mod.startsWith('cordis:')) continue
+      if (mod.startsWith('cordis:') || mod.startsWith('@deepseek-ai/')) continue
       managedPlugins.push({
         kind: 'plugin',
         id: p.entryId,

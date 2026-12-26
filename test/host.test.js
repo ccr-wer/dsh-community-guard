@@ -25,7 +25,13 @@ function createMockCtx(options = {}) {
   const pluginManager = {
     async listBundles() { return bundleStore },
     async listPlugins() {
-      return [{ entryId: 'include:mnemon', moduleName: 'dsh-mnemon', patchId: 'mnemon', enabled: true, fiberPhase: 'active' }]
+      return [
+        { entryId: 'include:mnemon', moduleName: 'dsh-mnemon', patchId: 'mnemon', enabled: true, fiberPhase: 'active' },
+        { entryId: 'include:llm', moduleName: '@deepseek-ai/dsh-llm', patchId: 'llm', enabled: true, fiberPhase: 'active' },
+        { entryId: 'include:plugin-manager', moduleName: '@deepseek-ai/dsh-plugin-manager', patchId: 'plugin-manager', enabled: true, fiberPhase: 'active' },
+        { entryId: 'include:community-pkg', moduleName: '@scope/community-pkg', patchId: 'community-pkg', enabled: true, fiberPhase: 'active' },
+        { entryId: 'include:dsh-standalone-tool', moduleName: 'dsh-standalone-tool', patchId: 'dsh-standalone-tool', enabled: true, fiberPhase: 'active' },
+      ]
     },
     async setBundleEnabled(id, enabled) {
       const b = bundleStore.find(x => x.name === id)
@@ -84,7 +90,11 @@ test('Host RPC routes: scope protection, toggles and snapshot restore', async (t
   assert.equal(list.result.ok, true)
   const names = list.result.value.bundles.map(b => b.name)
   assert.deepEqual(names, ['dsh-mnemon'], 'only pure DSH community bundles should be listed')
-  assert.equal(list.result.value.plugins.length, 1)
+  assert.deepEqual(
+    list.result.value.plugins.map(p => p.name).sort(),
+    ['@scope/community-pkg', 'dsh-standalone-tool'],
+    'official @deepseek-ai rows and bundle-owned rows must never appear as standalone community plugins',
+  )
 
   const blockSelf = await call('installed/toggle', { kind: 'bundle', id: 'dsh-community-guard', enabled: false })
   assert.equal(blockSelf.result.ok, false, 'self-toggle must be rejected')
